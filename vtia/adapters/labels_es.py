@@ -19,6 +19,9 @@ ALERT = {
     "forbidden_in_zone": "Clase no permitida en zona",
     "long_dwell": "Permanencia prolongada",
     "crowding": "Aglomeración",
+    "lane_weaving": "Zigzagueo / invasión de carril",
+    "stationary": "Detención atípica",
+    "collision": "Posible colisión",
 }
 
 

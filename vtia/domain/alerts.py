@@ -2,7 +2,9 @@
 from collections.abc import Iterable
 from datetime import datetime, time
 
-from vtia.domain.models import Alert, CrossingEvent, PointConfig
+from vtia.domain.behavior import BehaviorMonitor
+from vtia.domain.collision import CollisionMonitor
+from vtia.domain.models import Alert, CrossingEvent, Detection, PointConfig
 from vtia.domain.timeline import clock
 from vtia.domain.zones import ZoneMonitor
 
@@ -20,6 +22,8 @@ class AlertRules:
     - forbidden_in_zone: a forbidden class inside a zone for at least `min_inside_s`
     - long_dwell: staying in a zone longer than its `max_dwell_s`
     - crowding: a zone reaching `max_occupancy` objects (fires again only after it clears)
+    - lane_weaving, stationary: see domain/behavior.py (need the tracked detections of the frame)
+    - collision: see domain/collision.py (opt-in via `collision:` in the point config)
     """
 
     def __init__(self, config: PointConfig, fps: float, start: datetime | None = None, min_inside_s: float = 0.5):
@@ -30,9 +34,17 @@ class AlertRules:
         self._lines = {line.name: line for line in config.lines}
         self._fired: set[tuple] = set()
         self._crowded: set[str] = set()
+        self._collisions = CollisionMonitor(config.collision, fps) if config.collision else None
+        self._behavior: BehaviorMonitor | None = None  # built on first use: needs the zone monitor's class votes
 
-    def update(self, frame: int, crossings: Iterable[CrossingEvent], zones: ZoneMonitor) -> list[Alert]:
-        alerts = []
+    def update(self, frame: int, crossings: Iterable[CrossingEvent], zones: ZoneMonitor,
+               tracked: Iterable[Detection] = ()) -> list[Alert]:
+        if self._behavior is None:
+            self._behavior = BehaviorMonitor(self.config, self.fps, zones.track_class)
+        tracked = list(tracked)
+        alerts = self._behavior.update(frame, tracked)
+        if self._collisions:
+            alerts += self._collisions.update(frame, tracked)
         for e in crossings:
             line = self._lines[e.line]
             if line.allowed and e.direction != line.allowed:

@@ -28,9 +28,11 @@ MAX_WIDTH = 1920  # 4K input is written at 1080p: plenty to watch, a quarter of 
 
 
 class AnnotatedVideo:
-    def __init__(self, source: Path, out: Path, point: PointConfig):
+    def __init__(self, source: Path, out: Path, point: PointConfig, incidents=()):
+        self.incidents = incidents
         self.cap = cv2.VideoCapture(str(source))
         fps = self.cap.get(cv2.CAP_PROP_FPS) or 30.0
+        self.fps = fps
         w, h = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         self.scale = min(1.0, MAX_WIDTH / w)
         size = (round(w * self.scale), round(h * self.scale))
@@ -72,6 +74,9 @@ class AnnotatedVideo:
         self._panel(img)
         if self.scale < 1:
             img = cv2.resize(img, None, fx=self.scale, fy=self.scale, interpolation=cv2.INTER_AREA)
+        if self.incidents:
+            from vtia.adapters.incident_overlay import draw_incidents
+            draw_incidents(img, round(frame_index / self.fps, 3), self.incidents, self.scale)
         self.writer.write(img)
 
     def close(self) -> None:

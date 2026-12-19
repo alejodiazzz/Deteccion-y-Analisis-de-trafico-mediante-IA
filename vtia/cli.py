@@ -14,6 +14,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,13 +37,67 @@ DETECTORS = f"{', '.join(MODELS)} (or any Ultralytics weights, e.g. a fine-tuned
 
 # --- count ---------------------------------------------------------------------------------
 
+def _open_forwarder(args):
+    """(forwarder, publisher) for --mqtt, or (None, None) without it."""
+    if not args.mqtt:
+        return None, None
+    from vtia.adapters.mqtt_bus import MqttPublisher
+    from vtia.application.edge_alerts import AlertForwarder
+    host, _, port = args.mqtt.partition(":")
+    # the password only comes from the environment: an argument would stay in the shell history
+    publisher = MqttPublisher(host, int(port or 1883), client_id=f"vtia-{args.node}", username=args.mqtt_user,
+                              password=os.environ.get("VTIA_MQTT_PASSWORD"), tls=args.mqtt_tls)
+    return AlertForwarder(publisher, args.city, args.node), publisher
+
+
+def watch(args) -> None:
+    from vtia.compose import watch_source
+    source = int(args.source) if args.source.isdigit() else args.source  # webcam index, RTSP url or file
+    if isinstance(source, str) and "://" not in source and not Path(source).is_file():
+        raise SystemExit(f"source not found: {source}")
+    forwarder, publisher = _open_forwarder(args)
+    try:
+        analysis, stats = watch_source(source, args.point, fps=args.fps, model=args.model, tracker=args.tracker,
+                                       track_thresh=args.track_thresh, conf=args.conf, forwarder=forwarder,
+                                       realtime=not args.no_pace, max_seconds=args.max_seconds,
+                                       telemetry_every=args.telemetry_every, imgsz=args.imgsz, stride=args.stride)
+    except KeyboardInterrupt:
+        raise SystemExit("stopped")
+    finally:
+        if publisher:
+            try:
+                publisher.close()
+            except Exception:
+                pass
+    print(f"{len(analysis.events)} crossings, {len(analysis.alerts)} alerts")
+    for line in stats.lines():
+        print(line)
+    if forwarder:
+        print(f"MQTT {args.mqtt}: {forwarder.sent} alerts sent, {forwarder.failed} failed")
+
+
 def count(args) -> None:
     from vtia.compose import analyze_file, device_name
     if not args.video.is_file():
         raise SystemExit(f"video not found: {args.video}")
-    run = analyze_file(args.video, args.point, model=args.model, tracker=args.tracker, track_thresh=args.track_thresh,
-                       conf=args.conf, dedup=args.dedup, riders=args.riders, start=args.start, out=args.out,
-                       save_video=args.save_video)
+    forwarder, publisher = _open_forwarder(args)
+    try:
+        run = analyze_file(args.video, args.point, model=args.model, tracker=args.tracker,
+                           track_thresh=args.track_thresh, conf=args.conf, dedup=args.dedup, riders=args.riders,
+                           start=args.start, out=args.out, save_video=args.save_video, on_alert=forwarder)
+        if forwarder:
+            try:
+                forwarder.telemetry(run.analysis)
+                note = "telemetry sent"
+            except Exception as e:  # the analysis is done and saved; a refused broker must not hide its results
+                note = f"telemetry NOT sent ({e}; check --mqtt-user, VTIA_MQTT_PASSWORD, --mqtt-tls)"
+            print(f"MQTT {args.mqtt}: {forwarder.sent} alerts sent, {forwarder.failed} failed, {note}")
+    finally:
+        if publisher:
+            try:
+                publisher.close()
+            except Exception:
+                pass
     a, s = run.analysis, run.summary
     for line, direction, road_class, n in s.by_line:
         print(f"{line:<14}{direction:<20}{road_class:<12}{n}")
@@ -456,9 +511,98 @@ def _source_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--sequences", nargs="+", metavar="NAME", help="use only these sequences / clips")
 
 
+def confirm_incidents_cmd(args: argparse.Namespace) -> None:
+    import json
+    from vtia.application.incident_review import write_incidents
+
+    for path in args.reports:
+        meta = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        tracks=path.parent/"tracks"/path.name if meta.get("bytetrack") else None
+        events = write_incidents(path, meta["hz"], args.out, tracks)
+        print(path.stem, sum(meta["review"].values()), "marks ->", len(events), "incidents")
+
+
+def measure_ground_cmd(args: argparse.Namespace) -> None:
+    import cv2
+    from vtia.application.ground_metrics import export
+    from vtia.domain.ground_plane import GroundPlane
+
+    cap = cv2.VideoCapture(str(args.video))
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    finally:
+        cap.release()
+    plane = GroundPlane.load(args.calibration.read_text(encoding="utf-8-sig"), size)
+    stride = max(1, round(fps / args.hz)) if args.hz >= 1 else 0
+    if not stride or fps <= 0 or args.video.stem not in (args.tracks.stem, args.tracks.stem.removesuffix(".tracks")):
+        raise ValueError("Check video, sampling rate and matching track file stem")
+    print(export(args.tracks, plane, fps, fps / stride, args.out))
+
+
+def review_incidents_cmd(args: argparse.Namespace) -> None:
+    from vtia.application.incident_review import load_models, review
+
+    if len({v.stem.casefold() for v in args.videos}) != len(args.videos):
+        raise ValueError("Video names must be distinct for separate reports")
+    models = load_models(args.models, None if args.visual_only else args.vehicle_weights)
+    for video in args.videos:
+        print(review(video, models, args.out, args.hz, args.conf, args.rollover_conf, args.calibration, strict_motion=args.strict_motion), flush=True)
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="vtia")
     sub = p.add_subparsers(required=True)
+
+    mg = sub.add_parser("measure-ground", help="project existing ByteTrack tracks onto the road")
+    mg.add_argument("video", type=Path)
+    mg.add_argument("tracks", type=Path)
+    mg.add_argument("--calibration", type=Path, required=True)
+    mg.add_argument("--hz", type=float, default=4, help="sampling rate used for review-incidents")
+    mg.add_argument("--out", type=Path, default=Path("outputs/ground"))
+    mg.set_defaults(func=measure_ground_cmd)
+
+    ci = sub.add_parser("confirm-incidents", help="group previously scored video reports")
+    ci.add_argument("reports", type=Path, nargs="+")
+    ci.add_argument("--out", type=Path, default=Path("outputs/confirmation"))
+    ci.set_defaults(func=confirm_incidents_cmd)
+
+    r = sub.add_parser("review-incidents", help="offline review of accidents and overturned vehicles")
+    r.add_argument("videos", type=Path, nargs="+")
+    r.add_argument("--models", type=Path, default=Path("outputs/colab/ensayo_01"))
+    r.add_argument("--out", type=Path, default=Path("outputs/incident_review"))
+    r.add_argument("--hz", type=float, default=4)
+    r.add_argument("--conf", type=float, default=0.36, help="accident threshold")
+    r.add_argument("--rollover-conf", type=float, default=0.086)
+    r.add_argument("--calibration", type=Path, help="fixed camera ground-plane YAML")
+    r.add_argument("--vehicle-weights", type=Path, default=Path("yolo26n.pt"))
+    r.add_argument("--visual-only", action="store_true", help="disable ByteTrack for comparison")
+    r.add_argument("--strict-motion", action="store_true", help="Experimental motion gate and adaptive motorcycle analysis")
+    r.set_defaults(func=review_incidents_cmd)
+
+    w = sub.add_parser("watch", help="analyse a stream (RTSP url, webcam index) or a file at real speed, as an edge "
+                                     "node would, and measure lag and alert latency")
+    w.add_argument("source", help="RTSP/HTTP url, webcam index (0, 1...) or video file")
+    w.add_argument("--point", type=Path, required=True, help="camera-point YAML (see configs/points/)")
+    w.add_argument("--fps", type=float, help="source frame rate (default: read from the file; 25 for a stream)")
+    w.add_argument("--max-seconds", type=float, metavar="S", help="stop after S seconds of source time")
+    w.add_argument("--no-pace", action="store_true",
+                   help="do not wait for the source clock (a file is then read as fast as possible)")
+    w.add_argument("--telemetry-every", type=float, default=10.0, metavar="S",
+                   help="publish the retained telemetry summary every S seconds (default: %(default)s)")
+    w.add_argument("--imgsz", type=int, default=640, help="longest image side fed to the network; lower is faster")
+    w.add_argument("--stride", type=int, default=1, metavar="N",
+                   help="analyse every N-th frame: the usual way to keep up on a slow device (default: %(default)s)")
+    w.add_argument("--conf", type=float, default=0.1, help="minimum detection confidence (default: %(default)s)")
+    w.add_argument("--model", default="yolo26n.pt", help="detector weights (default: %(default)s)")
+    w.add_argument("--track-thresh", type=float, metavar="T", help="tracker high-confidence threshold")
+    w.add_argument("--tracker", default="bytetrack", help="tracker (default: %(default)s)")
+    w.add_argument("--mqtt", metavar="HOST[:PORT]", help="publish alerts and telemetry to this MQTT broker")
+    w.add_argument("--mqtt-user", metavar="USER", help="MQTT user (password: environment variable VTIA_MQTT_PASSWORD)")
+    w.add_argument("--mqtt-tls", action="store_true", help="encrypt the MQTT connection (TLS)")
+    w.add_argument("--city", default="tunja", help="MQTT topic prefix, first level (default: %(default)s)")
+    w.add_argument("--node", default="nodo01", help="MQTT topic prefix, second level (default: %(default)s)")
+    w.set_defaults(func=watch)
 
     c = sub.add_parser("count", help="counts, zone visits, alerts and report for one video")
     c.add_argument("video", type=Path)
@@ -472,6 +616,11 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--save-video", action="store_true", help="also write annotated.mp4 with tracks, zones, counts, alerts")
     c.add_argument("--track-thresh", type=float, metavar="T",
                    help="tracker high-confidence threshold; new tracks need T + 0.1 (default: 0.3 for yolo26n, else 0.6)")
+    c.add_argument("--mqtt", metavar="HOST[:PORT]", help="publish alerts and a telemetry summary to this MQTT broker")
+    c.add_argument("--mqtt-user", metavar="USER", help="MQTT user (password: environment variable VTIA_MQTT_PASSWORD)")
+    c.add_argument("--mqtt-tls", action="store_true", help="encrypt the MQTT connection (TLS; usually port 8883)")
+    c.add_argument("--city", default="tunja", help="MQTT topic prefix, first level (default: %(default)s)")
+    c.add_argument("--node", default="nodo01", help="MQTT topic prefix, second level (default: %(default)s)")
     _tracker_options(c)
     _postprocess_options(c)
     c.set_defaults(func=count)

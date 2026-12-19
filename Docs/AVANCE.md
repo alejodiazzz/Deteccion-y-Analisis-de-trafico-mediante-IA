@@ -39,6 +39,59 @@ Plan de referencia: [`Plan_de_Accion_VideoTracking.md`](Plan_de_Accion_VideoTrac
 
 ## Registro
 
+### 2026-12-19 · Cierre del día y video anotado
+
+El recorrido técnico de hoy incluye el [ensayo 01](Ensayo_01.md), la [confirmación con ByteTrack](Confirmacion_incidentes.md), la [calibración por homografía](Calibracion_espacial.md), los [cinco indicadores de riesgo](Indicadores_riesgo.md) y las pruebas E10 a E12.
+
+- [E12 · Marcado automático en el video seleccionado](E12_video_anotado.md). Se integraron fotogramas, clips, descarga del video completo y recuadros temporales por incidente. Se verificaron cuatro instantes del MP4 de 802 fotogramas. Pasaron 28 pruebas seleccionadas.
+- [E11 · Cruce sintético](E11_cruce_sintetico.md). Ambos modos omitieron la colisión lateral del segundo 4. Se conserva como caso de fallo.
+- Se cerraron los servidores locales y las pruebas pendientes. Los puertos 8501, 8502 y 8503 quedaron libres. El informe académico permanece pendiente.
+
+Próximas verificaciones: medir latencia de procesamiento en vivo, validar la calibración en campo, probar accidentes independientes entre automóviles y revisar la salida conjunta de seguimiento y recuadros.
+
+### 2026-12-19 · Confirmación estricta de choques con motocicleta
+
+[E10 · Prueba y límites](E10_impacto_moto.md). Un incidente en 14,60 s y cero falsas alarmas en el clip de desarrollo. Se prepararon seis negativos sin modificar pesos. La latencia de entrega en vivo sigue pendiente.
+
+### 2026-12-19 · Riesgo vial
+
+[Indicadores de riesgo vial](Indicadores_riesgo.md) con TTC, PET, frenada intensa, seguimiento y exceso de velocidad. Se añadieron controles por cámara, exportación CSV y JSON y demostración en Incidentes. Pasaron 81 pruebas seleccionadas y la simulación de Streamlit. Pendiente validar con medidas reales.
+
+### 2026-12-19 · Calibración espacial opcional
+
+Se incorporaron homografía por cámara, editor de rectángulo, carga y descarga de YAML, control independiente, velocidad por tramo y distancias por pareja. La consola permite recalcular a partir de trayectorias guardadas. Se verificó la escena sintética de 36 km/h y 5 m. Queda pendiente la validación real porque no hay dimensiones de campo. Ver [guía de calibración](Calibracion_espacial.md).
+
+
+### 2026-12-19 · Evidencia de movimiento con ByteTrack
+
+Se sincronizó el detector de vehículos con los dos detectores de escenas. La pestaña Incidentes permite comparar la ruta visual con la que usa movimiento y descargar las trayectorias. La revisión de T12 reveló una atribución incorrecta de frenada tras un cambio de clase y encuadre. Se separaron los tramos discontinuos y se repitió el análisis. En diez videos quedaron cinco fichas, tres con medición asociada y ninguna confirmada por la regla dinámica. T10 sigue sin confirmación. Ver [método y límites](Confirmacion_incidentes.md#movimiento-con-bytetrack).
+
+
+### 2026-12-19 · Confirmación posterior al ensayo 01
+
+Se añadió agrupación por zona y tiempo, fusión de detectores y una pestaña local de Incidentes. Se conservaron los CSV de origen y se incorporó la reproducción sin inferencia. En ocho videos, 26 marcas pasaron a cuatro fichas. Se perdió la marca de T10. En los dos controles adicionales, F12 pasó de dos marcas a cero y T12 de tres a una. Pasaron 48 pruebas específicas y se comprobó el tablero en Streamlit. Quedan pendientes la evaluación en escenas nuevas y la medición de falsas alarmas por hora. No se activó MQTT. Ver [criterios y resultados](Confirmacion_incidentes.md).
+
+### 2026-12-19 · Cierre documental del ensayo 01
+
+La fecha corresponde al cierre del registro. Los pasos siguientes reconstruyen la secuencia de trabajo a partir de los archivos disponibles. No se asignan fechas individuales sin evidencia. El estado por fases situado arriba corresponde al plan original de conteo y no acredita el cierre de la captura local.
+
+| Paso | Problema y decisión | Evidencia y resultado |
+|---|---|---|
+| 1. Seguimiento urbano | Se partió del conteo de seis clases, las trayectorias y el tablero. Se agregó procesamiento continuo y mensajería experimental | [Informe técnico previo](Informe_Avance_EdgeIoT.docx). Quedan pendientes mediciones en el nodo físico |
+| 2. Colisiones | Se corrigieron avisos por frenada conjunta, detención tardía y pérdida de contacto | La regla inicial marcó 1/16 videos con accidente y 1/16 normales. Se mantuvo desactivada por defecto |
+| 3. Modelo temporal | Se evaluaron cambios de trayectoria sobre 51 videos de entrenamiento y 32 de prueba | Marcó 12/16 positivos y 8/16 normales. Se conservó como experimento |
+| 4. Postura | Se separó el estado volcado del movimiento de vuelco. Se pasó de 11 a 13 parejas y se añadieron controles | 402 recortes y 30 marcas de postura en seis videos. Sin giros confirmados. Ver [Volcamientos](Volcamientos.md) |
+| 5. Detector directo | Se entrenó YOLO26n sobre fotogramas completos para evitar depender de la continuidad del identificador | Piloto CPU de 12 épocas y F1 de 0,265 en 28 imágenes |
+| 6. Ampliación de datos | Se depuró AccidentDetection-9K y se revisaron candidatos por nombre y puntuación | 6.578 imágenes en el paquete general y 27 adicionales para entrenamiento de vuelcos. Ver [inventario](Datos_VTIA.md) |
+| 7. Colab | Se entrenaron por separado accidentes y vuelcos con validación, parada temprana y guardado de pesos | 50 y 18 épocas, respectivamente. Se importó ensayo_01 y se verificó la huella del paquete |
+| 8. Integración local | Se incorporó el comando review-incidents y se compararon dos configuraciones en ocho videos | [Resultados por video](Ensayo_01.md). Persisten duplicados y confusiones con camiones. Sin activación de MQTT |
+| 9. Cierre | Se consolidó la [guía técnica](Arquitectura_VTIA.md) y el [informe experimental](Experimentacion_VTIA.md) | Se distinguen los resultados por clip, recorte y caja. La evaluación por evento sigue abierta |
+
+**Pendientes del ensayo**. Reservar escenas nuevas, anotar intervalos y vehículos, medir falsas alarmas por hora y latencia, agrupar repeticiones y validar en el equipo objetivo. La documentación describe el estado actual. No se ha conectado el detector dual al panel ni al despacho de emergencias.
+
+Para cada nueva entrada registrar fecha, objetivo, datos y partición, configuración, comando, resultados, errores observados, decisión y ruta de evidencia.
+
+
 ### 2026-11-11 — Ajuste fino de YOLO26n con MIO-TCD (Colab)
 
 Informe completo: [`Experimento_MIO_TCD.md`](Experimento_MIO_TCD.md).

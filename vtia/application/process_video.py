@@ -38,7 +38,7 @@ def process_video(source: Path, detector: Detector, tracker: Tracker, point: Poi
     for frame, tracked in enumerate(tracker.track(detector.detect(source), fps)):
         crossings = counter.update(tracked)
         zones.update(frame, tracked)
-        new_alerts = rules.update(frame, crossings, zones)
+        new_alerts = rules.update(frame, crossings, zones, tracked)
         events += crossings
         alerts += new_alerts
         track_ids.update(d.track_id for d in tracked)
