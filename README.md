@@ -5,6 +5,28 @@ Prototipo que detecta, sigue y cuenta actores viales (peatón, bicicleta, motoci
 - Plan: [`Docs/Plan_de_Accion_VideoTracking.md`](Docs/Plan_de_Accion_VideoTracking.md)
 - Avance: [`Docs/AVANCE.md`](Docs/AVANCE.md)
 
+## Documentación de accidentes y volcamientos
+
+- [Recuadros automáticos en el video analizado, descargas y pruebas E12](Docs/E12_video_anotado.md)
+- [Cruce sintético y colisión omitida en E11](Docs/E11_cruce_sintetico.md)
+
+- [Modo estricto experimental para choques con moto y prueba E10](Docs/E10_impacto_moto.md)
+
+- [Cinco indicadores de riesgo vial y demostración sintética](Docs/Indicadores_riesgo.md)
+
+[Calibración espacial de cámaras](Docs/Calibracion_espacial.md) · Velocidad estimada en km/h y distancia en metros para trayectorias de ByteTrack con referencias reales.
+
+La pestaña Incidentes incluye [trayectoria, velocidad y desaceleración con ByteTrack](Docs/Confirmacion_incidentes.md#movimiento-con-bytetrack). Requiere el detector general local yolo26n.pt además de los dos pesos de Colab. Usar --visual-only en consola para comparar sin movimiento.
+
+Desde la pestaña **Incidentes**, selecciona **Revisar incidentes** para agrupar señales de los dos modelos, consultar las marcas originales y descargar resultados. Ver [confirmación y revisión de incidentes](Docs/Confirmacion_incidentes.md).
+
+- [Bitácora y decisiones](Docs/AVANCE.md)
+- [Arquitectura, instalación y revisión local de videos](Docs/Arquitectura_VTIA.md)
+- [Datos, anotaciones, particiones y paquete de Colab](Docs/Datos_VTIA.md)
+- [Experimentos, resultados y limitaciones](Docs/Experimentacion_VTIA.md)
+
+El comando experimental `python -m vtia.cli review-incidents` analiza videos con dos detectores y genera informes locales. Consultar el [ensayo 01](Docs/Ensayo_01.md) antes de interpretar las marcas como incidentes.
+
 ## Instalación (Windows, PowerShell)
 
 ```powershell
@@ -44,6 +66,54 @@ Allá la máquina tiene solo CPU: anonimizar y analizar tarda bastante más que 
 ### Probarlo en Colab
 
 [`notebooks/dashboard_colab.ipynb`](notebooks/dashboard_colab.ipynb) (en Colab: Archivo → Abrir cuaderno → GitHub) instala el proyecto en una GPU T4, prueba el conteo con un video de ejemplo y abre el tablero con un enlace temporal de [bore](https://github.com/ekzhang/bore). El enlace es público mientras el tablero esté encendido: no lo compartas y apágalo con la última celda.
+
+### Modo continuo: ¿el nodo aguanta el ritmo de la cámara?
+
+`watch` procesa un flujo (URL RTSP, índice de webcam) o un archivo a velocidad real, como lo haría un nodo, publica las alertas por MQTT apenas se disparan y una telemetría retenida cada 10 s, y al final mide si sigue el ritmo de la fuente:
+
+```powershell
+python -m vtia.cli watch data\raw\piloto_cruce.mp4 --point configs\points\sample_vehicles.yaml --max-seconds 20 --stride 3 --mqtt localhost:1883
+```
+
+Reporta los cuadros por segundo procesados, el retraso respecto a la fuente (mediana, p95, máximo y al final) y la latencia desde la captura hasta la publicación de cada alerta (sin contar las esperas de confirmación de las reglas, como el segundo de la colisión). Si el retraso final pasa de 1 s, dice que **no** aguanta: la acumulación crece sin límite.
+
+Medido en este PC (CPU de escritorio, yolo26n, `piloto_cruce.mp4` a 1920×1080 y 30 fps, 20 s): sin saltar cuadros procesa 12,8 fps y se atrasa 27 s; con `--stride 3` (10 fps efectivos) aguanta con 0,07 s de retraso mediano, y una alerta tardó 0,08 s de la captura a la publicación. Eso es **cómputo y publicación en este PC, no la red ni una Raspberry Pi**: en el hardware real hay que repetirlo. Con `--stride` los tiempos de las alertas siguen siendo correctos, pero el seguimiento trabaja a menos cuadros por segundo (vehículos rápidos pueden perder la identidad). En un flujo en vivo real (RTSP) la fuente no espera: el retraso se manifiesta como cuadros viejos o descartados según el búfer de la cámara, así que `--no-pace` solo tiene sentido con archivos.
+
+### Reglas de riesgo por trayectoria (nivel 2)
+
+Además de contraflujo, horario restringido, clase prohibida, permanencia y aglomeración, el punto de cámara admite dos reglas que miran la trayectoria del objeto (`vtia/domain/behavior.py`):
+
+```yaml
+zones:
+  - {name: carril_izq, polygon: [...], lane: true}
+  - {name: carril_der, polygon: [...], lane: true, max_still_s: 20, still_classes: [car, bus]}
+weaving: {classes: [motorcycle], min_changes: 3, window_s: 10}   # zigzagueo / invasión reiterada de carril
+```
+
+- **`lane_weaving`**: un objeto de las clases de `weaving` cambia entre zonas marcadas `lane: true` al menos `min_changes` veces en `window_s` segundos. Un carril solo cuenta tras 0,3 s dentro, para no contar el borde de la caja; el primer carril al que entra no es un cambio. Exige al menos dos carriles.
+- **`stationary`**: un objeto queda dentro de una zona con `max_still_s` moviéndose menos de un cuarto del alto de su caja. **No conoce la fase del semáforo**: un carro esperando en rojo dentro de esa zona también la dispara. Conviene dibujarla donde detenerse es anormal (la caja de la intersección, no la fila antes de la línea de pare) o limitarla con `still_classes`.
+
+Los umbrales son valores de partida sin calibrar. Las pruebas usan trayectorias sintéticas, y no hay videos con zigzagueo real para validar `lane_weaving`; `stationary` se probó sobre `piloto_cruce.mp4` y dispara con motos, bicicletas y peatones detenidos. Con 4 s en esa zona de prueba no disparó ninguna alerta de vehículos. El editor de puntos conserva estos campos y permite marcar «Carril» y «Detenido máx.»; `weaving` solo se edita en el YAML.
+
+### Heurística de colisión (nivel 3, opt-in)
+
+`collision: {}` en el YAML del punto activa `vtia/domain/collision.py`. Dispara `collision` (canal `alerta_critica`) cuando las **huellas en el suelo** (35 % inferior de las cajas) de dos objetos se tocan durante `contact_s` (1 s) y el más rápido, que iba al menos a `min_speed` (1,5 alturas de caja/s) justo antes del contacto, queda a menos de `decel_frac` (25 %) de esa velocidad. Que dos cajas se solapen no basta: una moto que pasa por delante de un carro (oclusión) o un carro que frena en una fila no la disparan.
+
+**Es una regla empírica y, medida con accidentes reales, no discrimina.** Se probó con TAD (videos de vigilancia de autopistas, etiquetados por video, sin instante del choque; `scripts/eval_collision.py`, `dump_tracks.py`, `sweep_collision.py`): con los umbrales por defecto detectó 1 de 16 videos con accidente y dio falsa alarma en 1 de 16 normales. Se buscaron umbrales solo con 26 videos de accidente y 25 normales de entrenamiento (mejor: huella completa, superposición 0,15, velocidad 1,5, desaceleración 0,25, contacto 1,0 s: 6/26 contra 1/25); esa única configuración en la partición de prueba dio 2/16 contra 2/16, es decir, sin separación. Conclusión: con este detector y rastreador la heurística no sirve para decidir un nivel 3; se deja desactivada y no debe usarse sin calibrarla con clips propios de la cruce (motos, cámara distinta). Además, las etiquetas son por video, así que ni siquiera se sabe si las alertas acertadas caen en el momento del choque. Los «cero falsos positivos» en los videos piloto se obtuvieron ajustando sobre esos mismos videos. No detecta bloqueo prolongado de calzada.
+
+### Alertas por MQTT y cuarto de control
+
+`count` puede publicar cada alerta, a medida que se dispara, y un resumen de telemetría al terminar:
+
+```powershell
+python -m vtia.cli count data\samples\vehicles.mp4 --point configs\points\sample_vehicles.yaml --mqtt localhost:1883 --city tunja --node nodo01
+```
+
+**Usuario, contraseña y TLS.** Un broker real no debe aceptar conexiones anónimas ni sin cifrar. `--mqtt-user USUARIO` y `--mqtt-tls` (normalmente puerto 8883) los activan; la contraseña va solo en la variable de entorno `VTIA_MQTT_PASSWORD`, para que no quede en el historial de la terminal. El panel tiene los mismos campos (la contraseña se oculta). Si el broker rechaza las credenciales, el panel lo dice en vez de mostrar «Sin alertas pendientes», y `count` avisa que la telemetría no se envió pero conserva el resultado del análisis. Probado contra Mosquitto 2 en Docker con `allow_anonymous false`: con la contraseña correcta publica y recibe; con una mala o sin credenciales, no. TLS con certificado propio (CA personalizada) no está probado: usa las CA del sistema.
+
+Tópicos `<ciudad>/<nodo>/<canal>`: `telemetria` (nivel 1, retenido), `alerta_riesgo` (nivel 2), `alerta_critica` (nivel 3) y `despacho` (decisión del operador). Las reglas de `domain/alerts.py` son nivel 2; el único nivel 3 es la heurística de colisión (abajo), que está apagada salvo que el punto de cámara la active. Un fallo del broker no detiene el análisis: se cuenta como alerta no enviada. Sin TLS ni usuario por ahora: usar solo en red local.
+
+La pestaña **Cuarto de control** del tablero se conecta al broker, queda en reposo mientras no haya alertas y, cuando llega una, permite «Validar y reenviar» a policía, bomberos o urgencias (publica en `despacho`) o descartarla. Para probar sin hardware hace falta un broker, por ejemplo Mosquitto (`mosquitto -v`). Las alertas no se retienen en el broker: un panel que se abre tarde solo ve las que lleguen desde que se conecta (se pidió sesión persistente, pero no se pudo comprobar con un broker real).
 
 ### Comparar modelos
 

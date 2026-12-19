@@ -57,6 +57,9 @@ class Zone:
     forbidden: frozenset[RoadClass] = frozenset()  # classes that raise an alert when inside
     max_dwell_s: float | None = None               # staying longer raises an alert
     max_occupancy: int | None = None               # this many objects at once raises an alert
+    lane: bool = False                             # a traffic lane: changing between lane zones counts for `weaving`
+    max_still_s: float | None = None               # not moving this long inside the zone raises an alert
+    still_classes: frozenset[RoadClass] = frozenset()  # classes the stillness rule applies to (empty = all)
 
 
 @dataclass(frozen=True)
@@ -67,11 +70,30 @@ class Restriction:
 
 
 @dataclass(frozen=True)
+class Weaving:
+    """Lane weaving (zig-zag, repeated lane invasion): `min_changes` changes between lane zones within `window_s`."""
+    classes: frozenset[RoadClass]
+    min_changes: int = 3
+    window_s: float = 10.0
+
+
+@dataclass(frozen=True)
+class Collision:
+    """Thresholds of the collision heuristic (domain/collision.py). Speeds are in box heights per second, so they do not depend on the camera's distance."""
+    min_overlap: float = 0.15   # intersection area / area of the smaller box
+    min_speed: float = 1.5      # the faster object must have been moving at least this fast just before contact
+    decel_frac: float = 0.25    # ... and now move at most this fraction of that speed
+    contact_s: float = 1.0      # footprints must stay touching, and the fast object stay stopped, this long
+
+
+@dataclass(frozen=True)
 class PointConfig:
     """Everything configured for one camera point."""
     lines: tuple[Line, ...]
     zones: tuple[Zone, ...] = ()
     restrictions: tuple[Restriction, ...] = ()
+    weaving: Weaving | None = None
+    collision: Collision | None = None  # off unless configured: it raises level 3 alerts
 
 
 @dataclass(frozen=True)
@@ -87,7 +109,7 @@ class Visit:
 @dataclass(frozen=True)
 class Alert:
     frame: int
-    kind: str  # wrong_way | restricted_hours | forbidden_in_zone | long_dwell | crowding
+    kind: str  # wrong_way | restricted_hours | forbidden_in_zone | long_dwell | crowding | lane_weaving | stationary | collision
     where: str  # line or zone name
     track_id: int | None
     road_class: RoadClass | None

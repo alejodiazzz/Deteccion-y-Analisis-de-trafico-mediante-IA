@@ -17,6 +17,8 @@ import streamlit as st  # noqa: E402
 import streamlit.components.v1 as components  # noqa: E402
 
 import comparison_view  # noqa: E402
+import control_room  # noqa: E402
+import incident_view  # noqa: E402
 import point_editor  # noqa: E402
 from vtia.adapters import labels_es as es  # noqa: E402
 from vtia.adapters.mot_tracker import ALGORITHMS  # noqa: E402
@@ -64,6 +66,10 @@ def animated_background() -> None:
 
 
 st.set_page_config(page_title="VTIA · Movilidad", layout="wide")
+if st.query_params.get("vista") == "accidente" and incident_view.saved_available(ROOT):
+    incident_view.saved_location(ROOT)
+    st.link_button("Abrir tablero completo", "/")
+    st.stop()
 animated_background()
 st.title("Conteo, zonas y alertas en video")
 
@@ -100,6 +106,8 @@ with st.sidebar:
         start = datetime.combine(day, hour)
 
     save_video = st.checkbox("Generar video anotado", value=True)
+    if save_video:
+        st.caption("Incluye la revisión de accidentes y marca los incidentes confirmados en amarillo.")
     run = st.button("Analizar", type="primary", width="stretch",
                     disabled=not (uploaded or picked) or not point)
 
@@ -148,13 +156,19 @@ if video:
                 st.download_button("Descargar el YAML", yaml_file.read_text(encoding="utf-8"),
                                    file_name=yaml_file.name, width="stretch")
 
-analysis_tab, compare_tab, draw_tab = st.tabs(["Análisis", "Comparar modelos", "Dibujar punto"])
+analysis_tab, compare_tab, draw_tab, control_tab, incidents_tab = st.tabs(
+    ["Análisis", "Comparar modelos", "Dibujar punto", "Cuarto de control", "Incidentes"])
 
 # First: the analysis below ends with st.stop() while there are no results.
 with compare_tab:
     comparison_view.render(lambda: video, name, point, video_info(video)[1] if video else 0, ROOT)
 with draw_tab:
     point_editor.render(video, CONFIGS)
+with control_tab:
+    control_room.render()
+
+with incidents_tab:
+    reviewed = incident_view.render(video, ROOT, auto=run and save_video)
 
 with analysis_tab:
     if run:
@@ -163,7 +177,7 @@ with analysis_tab:
         try:
             st.session_state.run = analyze_file(
                 target, point, model=model, tracker=tracker, track_thresh=thresh, start=start, out=OUT,
-                save_video=save_video,
+                save_video=save_video, incidents=reviewed or (),
                 progress=lambda i, n: bar.progress(min(i / max(n, 1), 1.0), text=f"Cuadro {i} de {n} ({device_name()})"))
         except Exception as e:  # show config/video problems in the page instead of a stack trace
             bar.empty()
@@ -171,8 +185,13 @@ with analysis_tab:
             st.stop()
         bar.empty()
 
+    if run and save_video:
+        if reviewed is None:
+            st.warning("No se completó la revisión de incidentes. Consulta la pestaña Incidentes.")
+        else:
+            st.info(f"Incidentes confirmados en el video: {len(reviewed)}. Abre Video para ver el resultado.")
     result = st.session_state.get("run")
-    if not result:
+    if not result or result.video != video:
         st.info("Elige un video y un punto de cámara en el panel izquierdo y presiona **Analizar**.")
         st.stop()
 

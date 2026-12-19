@@ -15,3 +15,9 @@ altair==6.3.0
 pandas==3.0.6
 imageio-ffmpeg==0.6.0  # bundled ffmpeg: H.264 output with quality control
 trackeval @ git+https://github.com/JonathonLuiten/TrackEval.git@12c8791b303e0a0b50f753af204249e622d0281a
+paho-mqtt==2.2.0
+
+# solo para scripts/benchmark_edge.py y las pruebas
+onnx==1.23.2
+onnxruntime==1.32.0
+pytest==9.2.0

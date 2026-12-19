@@ -58,7 +58,8 @@ def shapes_from_point(point: PointConfig) -> tuple[list[dict], dict[str, dict]]:
         sid = f"z{i}"
         shapes.append({"id": sid, "kind": "zone", "pts": [list(p) for p in z.polygon]})
         attrs[sid] = {"name": z.name, "forbidden": sorted(c.value for c in z.forbidden),
-                      "max_dwell_s": z.max_dwell_s, "max_occupancy": z.max_occupancy}
+                      "max_dwell_s": z.max_dwell_s, "max_occupancy": z.max_occupancy, "lane": z.lane,
+                      "max_still_s": z.max_still_s, "still_classes": sorted(c.value for c in z.still_classes)}
     return shapes, attrs
 
 
@@ -111,7 +112,8 @@ def default_names(shapes: list[dict], attrs: dict[str, dict]) -> dict[str, str]:
     return names
 
 
-def point_data(shapes: list[dict], attrs: dict[str, dict], restrictions: list[dict] = ()) -> dict:
+def point_data(shapes: list[dict], attrs: dict[str, dict], restrictions: list[dict] = (),
+               weaving: dict | None = None, collision: dict | None = None) -> dict:
     """The camera point in the YAML layout (what parse_point / load_point read)."""
     lines, zones = [], []
     for s in shapes:
@@ -132,8 +134,19 @@ def point_data(shapes: list[dict], attrs: dict[str, dict], restrictions: list[di
                 item["max_dwell_s"] = float(a["max_dwell_s"])
             if a.get("max_occupancy"):
                 item["max_occupancy"] = int(a["max_occupancy"])
+            if a.get("lane"):
+                item["lane"] = True
+            if a.get("max_still_s"):
+                item["max_still_s"] = float(a["max_still_s"])
+            if a.get("still_classes"):
+                item["still_classes"] = list(a["still_classes"])
             zones.append(item)
-    return {"lines": lines, "zones": zones, "restrictions": list(restrictions)}
+    data = {"lines": lines, "zones": zones, "restrictions": list(restrictions)}
+    if weaving:
+        data["weaving"] = weaving
+    if collision:
+        data["collision"] = collision
+    return data
 
 
 def problems(data: dict) -> list[str]:
@@ -228,7 +241,7 @@ def render(video: Path | None, configs: Path) -> None:
         st.caption("Las zonas cuyo nombre empieza por «peatonal» se dibujan en naranja. Deja en 0 las reglas que no apliquen.")
     for s in zones:
         a = attrs.setdefault(s["id"], {})
-        c1, c2, c3, c4 = st.columns([1.2, 1.4, 0.8, 0.8])
+        c1, c2, c3, c4, c5, c6 = st.columns([1.2, 1.4, 0.8, 0.8, 0.8, 0.6])
         a["name"] = c1.text_input("Nombre", names[s["id"]], key=f"{key}-{s['id']}-name")
         a["forbidden"] = c2.multiselect("Clases prohibidas", [c.value for c in RoadClass],
                                         default=a.get("forbidden") or [],
@@ -237,6 +250,9 @@ def render(video: Path | None, configs: Path) -> None:
                                            5.0, key=f"{key}-{s['id']}-dwell")
         a["max_occupancy"] = c4.number_input("Ocupación máx.", 0, 500, int(a.get("max_occupancy") or 0), 1,
                                              key=f"{key}-{s['id']}-occupancy")
+        a["max_still_s"] = c5.number_input("Detenido máx. (s)", 0.0, 3600.0, float(a.get("max_still_s") or 0),
+                                           5.0, key=f"{key}-{s['id']}-still")
+        a["lane"] = c6.checkbox("Carril", bool(a.get("lane")), key=f"{key}-{s['id']}-lane")
     if not shapes:
         st.caption("Aún no hay figuras: elige «Línea» o «Zona» y haz clic sobre la imagen.")
 
@@ -254,7 +270,16 @@ def render(video: Path | None, configs: Path) -> None:
     overwrite = True
     if name and target.exists():
         overwrite = c2.checkbox(f"Reemplazar {target.name}", key=f"{key}-overwrite")
-    data = point_data(shapes, attrs, restrictions)
+    weaving = None
+    if point and point.weaving:
+        w = point.weaving
+        weaving = {"classes": sorted(c.value for c in w.classes), "min_changes": w.min_changes, "window_s": w.window_s}
+    collision = None
+    if point and point.collision:
+        c = point.collision
+        collision = {"min_overlap": c.min_overlap, "min_speed": c.min_speed, "decel_frac": c.decel_frac,
+                     "contact_s": c.contact_s}
+    data = point_data(shapes, attrs, restrictions, weaving, collision)
     issues = problems(data)
     for issue in issues:
         st.warning(issue)

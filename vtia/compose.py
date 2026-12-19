@@ -34,7 +34,7 @@ from vtia.application.postprocessed import PostProcessed
 from vtia.application.process_video import VideoAnalysis, process_video
 from vtia.application.summary import Summary, summarize
 from vtia.domain.dataset_validation import read_split_manifest
-from vtia.domain.models import PointConfig
+from vtia.domain.models import Alert, PointConfig
 from vtia.domain.postprocess import merge_riders, suppress_duplicates
 from vtia.domain.timeline import video_start
 
@@ -82,8 +82,10 @@ class Run:
 def analyze_file(video: Path, point_path: Path, *, model: str = "yolo26n.pt", tracker: str = "bytetrack",
                  track_thresh: float | None = None, conf: float = 0.1, dedup: float | None = None,
                  riders: float | None = None, start: datetime | None = None, out: Path = Path("outputs"), save_video: bool = False,
-                 progress: Callable[[int, int], None] | None = None) -> Run:
-    """Counts, zones and alerts for one video; writes CSVs, report.pdf and optionally annotated.mp4."""
+                 progress: Callable[[int, int], None] | None = None,
+                 on_alert: Callable[[Alert, float, datetime | None], None] | None = None, incidents=()) -> Run:
+    """Counts, zones and alerts for one video; writes CSVs, report.pdf and optionally annotated.mp4.
+    `on_alert(alert, fps, start)` is called as each alert fires (e.g. to publish it)."""
     video = Path(video)
     point = load_point(point_path)
     start = start or video_start(video.stem)
@@ -94,13 +96,16 @@ def analyze_file(video: Path, point_path: Path, *, model: str = "yolo26n.pt", tr
         (out / "annotated.mp4").unlink(missing_ok=True)  # an earlier run's video doesn't match these results
     for f in out.glob(f"*{ANONYMIZED}*"):  # blurred from an earlier run's video: no longer matches
         f.unlink()
-    drawer = AnnotatedVideo(video, out / "annotated.mp4", point) if save_video else None
+    drawer = AnnotatedVideo(video, out / "annotated.mp4", point, incidents) if save_video else None
 
     def on_frame(i, tracked, crossings, alerts):
         if drawer:
             drawer(i, tracked, crossings, alerts)
         if progress:
             progress(i + 1, total_frames)
+        for alert in alerts:
+            if on_alert:
+                on_alert(alert, fps, start)
 
     began = time.perf_counter()
     mot = make_tracker(tracker, model, track_thresh)
@@ -129,6 +134,23 @@ def analyze_file(video: Path, point_path: Path, *, model: str = "yolo26n.pt", tr
         "Procesado en": f"{device_name()}, {analysis.frames / seconds:.1f} cuadros/s",
     })
     return Run(analysis, summary, out, seconds, video)
+
+
+def watch_source(source, point_path: Path, *, fps: float | None = None, model: str = "yolo26n.pt",
+                 tracker: str = "bytetrack", track_thresh: float | None = None, conf: float = 0.1, forwarder=None,
+                 realtime: bool = True, max_seconds: float | None = None, telemetry_every: float = 10.0,
+                 imgsz: int = 640, stride: int = 1):
+    """Runs a stream or file at the source's pace (see application/watch.py). `source` is an RTSP/HTTP url,
+    a webcam index or a file path; the frame rate comes from the file, else `fps`, else 25.
+    `stride` analyses every stride-th frame; the pipeline then works at fps / stride."""
+    from vtia.application.watch import watch
+    if fps is None:
+        fps = video_info(Path(source))[0] if isinstance(source, (str, Path)) and "://" not in str(source) \
+            and Path(source).is_file() else 25.0
+    detector = UltralyticsDetector(model, conf, imgsz=imgsz, stride=stride)
+    return watch(source, detector, make_tracker(tracker, model, track_thresh), load_point(point_path), fps / stride,
+                 forwarder,
+                 realtime=realtime, max_seconds=max_seconds, telemetry_every=telemetry_every)
 
 
 ANONYMIZE_MODEL = "yolo26s.pt"  # recall matters more than speed here: a missed person keeps their face

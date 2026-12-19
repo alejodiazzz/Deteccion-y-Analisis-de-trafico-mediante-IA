@@ -3,9 +3,13 @@
     lines:          # required, at least one
       - {name, start: [x, y], end: [x, y], to_right, to_left, allowed?}
     zones:          # optional
-      - {name, polygon: [[x, y], ...], forbidden?: [class, ...], max_dwell_s?, max_occupancy?}
+      - {name, polygon: [[x, y], ...], forbidden?: [class, ...], max_dwell_s?, max_occupancy?,
+         lane?: true, max_still_s?, still_classes?: [class, ...]}
     restrictions:   # optional
       - {class, hours: ["HH:MM-HH:MM", ...]}
+    collision:      # optional, off by default: {min_overlap?: 0.15, min_speed?: 1.5, decel_frac?: 0.25, contact_s?: 1.0}
+    weaving:        # optional; needs zones marked `lane: true`
+      {classes?: [class, ...] (default motorcycle), min_changes?: 3, window_s?: 10}
 """
 from datetime import datetime
 from pathlib import Path
@@ -13,7 +17,7 @@ from pathlib import Path
 import yaml
 
 from vtia.domain.classes import RoadClass
-from vtia.domain.models import Line, PointConfig, Restriction, Zone
+from vtia.domain.models import Collision, Line, PointConfig, Restriction, Weaving, Zone
 
 
 def load_point(path: Path) -> PointConfig:
@@ -27,6 +31,8 @@ def parse_point(data: dict, path: Path | str = "camera point") -> PointConfig:
             lines=tuple(_line(item) for item in data["lines"]),
             zones=tuple(_zone(item) for item in data.get("zones") or []),
             restrictions=tuple(_restriction(item) for item in data.get("restrictions") or []),
+            weaving=_weaving(data["weaving"]) if data.get("weaving") is not None else None,
+            collision=_collision(data["collision"]) if data.get("collision") is not None else None,
         )
     except (KeyError, TypeError, ValueError) as e:
         raise ValueError(f"{path}: invalid camera-point config ({e!r}); see the format in {__file__}") from e
@@ -36,6 +42,8 @@ def parse_point(data: dict, path: Path | str = "camera point") -> PointConfig:
             raise ValueError(f"{path}: duplicate {kind} names {names}")
     if not config.lines:
         raise ValueError(f"{path}: at least one line is required")
+    if config.weaving and sum(z.lane for z in config.zones) < 2:
+        raise ValueError(f"{path}: weaving needs at least two zones marked `lane: true`")
     return config
 
 
@@ -53,9 +61,27 @@ def _zone(item: dict) -> Zone:
         raise ValueError(f"zone {item['name']}: a polygon needs at least 3 points")
     max_dwell = item.get("max_dwell_s")
     max_occupancy = item.get("max_occupancy")
+    max_still = item.get("max_still_s")
     return Zone(str(item["name"]), polygon, frozenset(RoadClass(c) for c in item.get("forbidden") or []),
                 None if max_dwell is None else float(max_dwell),
-                None if max_occupancy is None else int(max_occupancy))
+                None if max_occupancy is None else int(max_occupancy),
+                bool(item.get("lane", False)), None if max_still is None else float(max_still),
+                frozenset(RoadClass(c) for c in item.get("still_classes") or []))
+
+
+def _weaving(item: dict) -> Weaving:
+    weaving = Weaving(frozenset(RoadClass(c) for c in item.get("classes") or [RoadClass.MOTORCYCLE.value]),
+                      int(item.get("min_changes", 3)), float(item.get("window_s", 10)))
+    if weaving.min_changes < 2 or weaving.window_s <= 0:
+        raise ValueError("weaving: min_changes must be at least 2 and window_s positive")
+    return weaving
+
+
+def _collision(item: dict) -> Collision:
+    c = Collision(**{k: float(item[k]) for k in ("min_overlap", "min_speed", "decel_frac", "contact_s") if k in item})
+    if not 0 < c.min_overlap <= 1 or not 0 <= c.decel_frac < 1 or c.min_speed <= 0 or c.contact_s <= 0:
+        raise ValueError("collision: min_overlap in (0, 1], decel_frac in [0, 1), min_speed and contact_s positive")
+    return c
 
 
 def _restriction(item: dict) -> Restriction:
@@ -80,11 +106,22 @@ def dump_point(config: PointConfig, header: str = "") -> str:
             item["max_dwell_s"] = z.max_dwell_s
         if z.max_occupancy is not None:
             item["max_occupancy"] = z.max_occupancy
+        if z.lane:
+            item["lane"] = True
+        if z.max_still_s is not None:
+            item["max_still_s"] = z.max_still_s
+        if z.still_classes:
+            item["still_classes"] = sorted(c.value for c in z.still_classes)
         zones.append(item)
     restrictions = [{"class": r.road_class.value, "hours": [f"{a:%H:%M}-{b:%H:%M}" for a, b in r.windows]}
                     for r in config.restrictions]
+    weaving = config.weaving and {"classes": sorted(c.value for c in config.weaving.classes),
+                                  "min_changes": config.weaving.min_changes, "window_s": config.weaving.window_s}
+    collision = config.collision and {"min_overlap": config.collision.min_overlap, "min_speed": config.collision.min_speed,
+                                      "decel_frac": config.collision.decel_frac, "contact_s": config.collision.contact_s}
     data = {"lines": lines, **({"zones": zones} if zones else {}),
-            **({"restrictions": restrictions} if restrictions else {})}
+            **({"restrictions": restrictions} if restrictions else {}), **({"weaving": weaving} if weaving else {}),
+            **({"collision": collision} if collision else {})}
     comment = "".join(f"# {row}\n" if row else "#\n" for row in header.splitlines())
     return comment + yaml.safe_dump(data, sort_keys=False, default_flow_style=None, allow_unicode=True)
 
